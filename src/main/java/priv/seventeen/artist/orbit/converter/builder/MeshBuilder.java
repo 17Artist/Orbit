@@ -17,7 +17,9 @@ public class MeshBuilder {
     /**
      * Converts a mesh BBElement into a JSON mesh node for the geo format.
      * Vertices are unrolled (per-face per-vertex) so that each vertex carries its own UV and normal.
-     * Triangles and quads are stored in separate index arrays for mixed-mode rendering.
+     * Blockbench does not guarantee that the four keys in a mesh face are stored in perimeter order.
+     * Quad faces are therefore sorted with the same geometric test as Blockbench and triangulated here.
+     * Keeping only triangles also makes the generated topology unambiguous for every renderer.
      *
      * @param element   the mesh element
      * @param textureID texture filter (-999 = accept all)
@@ -37,7 +39,6 @@ public class MeshBuilder {
         List<float[]> outNormals = new ArrayList<>();
         List<float[]> outUvs = new ArrayList<>();
         List<Integer> triIndices = new ArrayList<>();
-        List<Integer> quadIndices = new ArrayList<>();
 
         int faceCount = 0;
 
@@ -47,7 +48,7 @@ public class MeshBuilder {
 
             if (textureID != -999 && face.texture() != textureID) continue;
 
-            List<String> vkeys = face.vertices();
+            List<String> vkeys = getSortedVertices(srcVertices, face.vertices());
             int vertCount = vkeys.size();
             if (vertCount < 3 || vertCount > 4) continue;
 
@@ -76,10 +77,14 @@ public class MeshBuilder {
                 triIndices.add(baseIndex + 1);
                 triIndices.add(baseIndex + 2);
             } else {
-                quadIndices.add(baseIndex);
-                quadIndices.add(baseIndex + 1);
-                quadIndices.add(baseIndex + 2);
-                quadIndices.add(baseIndex + 3);
+                // Matches Blockbench's BufferGeometry topology after getSortedVertices():
+                // (0,1,2) + (0,2,3). The client reverses winding after Orbit's X mirror.
+                triIndices.add(baseIndex);
+                triIndices.add(baseIndex + 1);
+                triIndices.add(baseIndex + 2);
+                triIndices.add(baseIndex);
+                triIndices.add(baseIndex + 2);
+                triIndices.add(baseIndex + 3);
             }
 
             faceCount++;
@@ -104,7 +109,8 @@ public class MeshBuilder {
         mesh.set("normals", toFloat2DArray(outNormals));
         mesh.set("uvs", toFloat2DArray(outUvs));
         mesh.set("triangles", toIntArray(triIndices));
-        mesh.set("quads", toIntArray(quadIndices));
+        // Retain the field for schema compatibility. New Orbit output canonicalizes quads into triangles.
+        mesh.set("quads", F.arrayNode());
 
         return mesh;
     }
@@ -112,7 +118,7 @@ public class MeshBuilder {
     private static float[] calculateFaceNormal(Map<String, float[]> vertices, List<String> vkeys) {
         float[] v0 = vertices.getOrDefault(vkeys.get(0), new float[]{0, 0, 0});
         float[] v1 = vertices.getOrDefault(vkeys.get(1), new float[]{0, 0, 0});
-        float[] v2 = vertices.getOrDefault(vkeys.get(vkeys.size() > 3 ? 3 : 2), new float[]{0, 0, 0});
+        float[] v2 = vertices.getOrDefault(vkeys.get(2), new float[]{0, 0, 0});
 
         float ax = v1[0] - v0[0], ay = v1[1] - v0[1], az = v1[2] - v0[2];
         float bx = v2[0] - v0[0], by = v2[1] - v0[1], bz = v2[2] - v0[2];
@@ -128,6 +134,52 @@ public class MeshBuilder {
             nz /= len;
         }
         return new float[]{nx, ny, nz};
+    }
+
+    /**
+     * Java equivalent of Blockbench MeshFace#getSortedVertices(). A bbmodel quad may contain
+     * diagonally interleaved keys (for example A,C,B,D); treating that array as perimeter order
+     * creates crossing/oversized triangles and makes the mesh appear to explode.
+     */
+    private static List<String> getSortedVertices(Map<String, float[]> vertices, List<String> keys) {
+        if (keys.size() < 4) return keys;
+
+        float[] v0 = vertices.get(keys.get(0));
+        float[] v1 = vertices.get(keys.get(1));
+        float[] v2 = vertices.get(keys.get(2));
+        float[] v3 = vertices.get(keys.get(3));
+        if (!isVec3(v0) || !isVec3(v1) || !isVec3(v2) || !isVec3(v3)) return keys;
+
+        if (isOnOppositeSide(v1, v2, v0, v3)) {
+            return Arrays.asList(keys.get(2), keys.get(0), keys.get(1), keys.get(3));
+        }
+        if (isOnOppositeSide(v0, v1, v2, v3)) {
+            return Arrays.asList(keys.get(0), keys.get(2), keys.get(1), keys.get(3));
+        }
+        return keys;
+    }
+
+    private static boolean isOnOppositeSide(float[] base1, float[] base2, float[] top, float[] check) {
+        double dx = base2[0] - base1[0];
+        double dy = base2[1] - base1[1];
+        double dz = base2[2] - base1[2];
+        double lengthSquared = dx * dx + dy * dy + dz * dz;
+        if (lengthSquared < 1.0E-12) return false;
+
+        double t = ((top[0] - base1[0]) * dx
+                + (top[1] - base1[1]) * dy
+                + (top[2] - base1[2]) * dz) / lengthSquared;
+        double normalX = base1[0] + t * dx - top[0];
+        double normalY = base1[1] + t * dy - top[1];
+        double normalZ = base1[2] + t * dz - top[2];
+
+        return normalX * (check[0] - base2[0])
+                + normalY * (check[1] - base2[1])
+                + normalZ * (check[2] - base2[2]) > 0.0;
+    }
+
+    private static boolean isVec3(float[] value) {
+        return value != null && value.length >= 3;
     }
 
     private static ArrayNode vec3(float x, float y, float z) {

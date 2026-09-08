@@ -4,7 +4,7 @@ Orbit 是 [ArcartX](https://github.com/17Artist/ArcartX_Plugin) 项目的 BBMode
 
 ## 核心特性
 
-- **网格（Mesh）支持**：完整支持 Blockbench 通用模型（Free Format）的网格功能，包括三角形和四边形混合模式
+- **网格（Mesh）支持**：完整支持 Blockbench 通用模型（Free Format）的网格功能
 - **立方体（Cube）支持**：支持 Box UV 和 Per-Face UV 两种模式
 - **多贴图分模型**：自动按贴图拆分为多个独立模型，适配渲染引擎单贴图渲染限制
 - **动画解析**：支持 Linear、Step、Catmullrom、Bezier 四种插值模式
@@ -58,8 +58,8 @@ String animationJson = geoModel.animationSrc(); // 动画 JSON（可能为 null�
         "vertices": [[x,y,z], ...],
         "normals": [[nx,ny,nz], ...],
         "uvs": [[u,v], ...],
-        "triangles": [0,1,2, ...],
-        "quads": [0,1,2,3, ...]
+        "triangles": [0,1,2, 0,2,3, ...],
+        "quads": []
       }],
       "locators": {},
       "cameras": {}
@@ -70,13 +70,13 @@ String animationJson = geoModel.animationSrc(); // 动画 JSON（可能为 null�
 
 ### 网格格式说明
 
-| 字段          | 类型          | 说明                               |
-|-------------|-------------|----------------------------------|
-| `vertices`  | `float[][]` | 展开后的顶点位置，每个 `[x, y, z]`，已做 X 轴取反 |
-| `normals`   | `float[][]` | 面法线，与顶点一一对应                      |
-| `uvs`       | `float[][]` | UV 坐标，已归一化（除以贴图宽高），与顶点一一对应       |
-| `triangles` | `int[]`     | 三角形索引，每 3 个为一组                   |
-| `quads`     | `int[]`     | 四边形索引，每 4 个为一组                   |
+| 字段          | 类型          | 说明                                             |
+|-------------|-------------|------------------------------------------------|
+| `vertices`  | `float[][]` | 展开后的顶点位置，每个 `[x, y, z]`，已做 X 轴取反               |
+| `normals`   | `float[][]` | 面法线，与顶点一一对应                                    |
+| `uvs`       | `float[][]` | UV 坐标，已归一化（除以贴图宽高），与顶点一一对应                     |
+| `triangles` | `int[]`     | 三角形索引，每 3 个为一组；输入四边面会按 Blockbench 规则排序并拆成两个三角形 |
+| `quads`     | `int[]`     | 兼容字段；当前转换器输出空数组                                |
 
 ### 渲染端参考
 
@@ -90,15 +90,7 @@ for (int i = 0; i < triangles.length; i += 3) {
 }
 tessellator.draw();
 
-// 渲染四边形
-bufferBuilder.begin(DrawMode.QUADS, VertexFormats.POSITION_TEXTURE_NORMAL);
-for (int i = 0; i < quads.length; i += 4) {
-    emitVertex(bufferBuilder, vertices[quads[i]], uvs[quads[i]], normals[quads[i]]);
-    emitVertex(bufferBuilder, vertices[quads[i+1]], uvs[quads[i+1]], normals[quads[i+1]]);
-    emitVertex(bufferBuilder, vertices[quads[i+2]], uvs[quads[i+2]], normals[quads[i+2]]);
-    emitVertex(bufferBuilder, vertices[quads[i+3]], uvs[quads[i+3]], normals[quads[i+3]]);
-}
-tessellator.draw();
+// quads 字段仅为旧格式兼容。当前 Orbit 已按 Blockbench 的顶点排序规则将四边面写入 triangles。
 ```
 
 ## 项目结构
