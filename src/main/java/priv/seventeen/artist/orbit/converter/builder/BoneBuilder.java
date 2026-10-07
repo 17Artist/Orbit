@@ -146,13 +146,17 @@ public class BoneBuilder {
     }
 
     private static boolean addCubeUVs(ObjectNode cube, BBElement element, int textureID) {
-        if (element.boxUv()) {
+        Map<String, BBUv> faces = element.cubeFacesMap();
+        if (element.boxUv() && hasCompleteBoxUV(faces, textureID)) {
+            // Box UV controls the layout, not material ownership. Keep the compact layout only
+            // when one material (or the single-texture sentinel) can draw all six faces.
+            if (textureID != -999 && faces.values().iterator().next().texture() != textureID) return false;
             ArrayNode uv = F.arrayNode();
             float[] uvOffset = element.uvOffset();
             if (uvOffset == null || uvOffset.length != 2) {
                 uv.add(0).add(0);
             } else {
-                uv.add((int) uvOffset[0]).add((int) uvOffset[1]);
+                uv.add(uvOffset[0]).add(uvOffset[1]);
             }
             cube.set("uv", uv);
             if (element.mirrorUv()) cube.put("mirror", true);
@@ -162,14 +166,17 @@ public class BoneBuilder {
         ObjectNode uv = F.objectNode();
         int faceCount = 0;
 
-        Map<String, BBUv> faces = element.cubeFacesMap();
         for (Map.Entry<String, BBUv> entry : faces.entrySet()) {
             BBUv uvFace = entry.getValue();
             if (uvFace == null || !uvFace.hasTexture()) continue;
             if (textureID != -999 && textureID != uvFace.texture()) continue;
 
             ObjectNode uvDirection = F.objectNode();
-            float[] uvArr = uvFace.uv() != null ? uvFace.uv() : new float[]{0, 0, 0, 0};
+            // A partial/mixed box cannot use compact UVs: they would recreate disabled faces
+            // in every material part. Saved face UVs already contain the box mirror operation.
+            // Do not also set cube.mirror on this explicit-face representation.
+            float[] uvArr = element.boxUv() ? boxFaceUV(element, entry.getKey(), uvFace)
+                    : uvFace.uv() != null ? uvFace.uv() : new float[]{0, 0, 0, 0};
 
             float u = uvArr[0], v = uvArr[1];
             float sizeU = uvArr.length >= 4 ? uvArr[2] - uvArr[0] : 0;
@@ -196,6 +203,51 @@ public class BoneBuilder {
         if (faceCount == 0) return false;
         cube.set("uv", uv);
         return true;
+    }
+
+    private static boolean hasCompleteBoxUV(Map<String, BBUv> faces, int textureID) {
+        if (faces.size() != 6) return false;
+        Integer owner = null;
+        for (BBUv face : faces.values()) {
+            if (face == null || !face.hasTexture() || face.rotation() != 0) return false;
+            if (owner == null) owner = face.texture();
+            else if (textureID != -999 && owner != face.texture()) return false;
+        }
+        return true;
+    }
+
+    /** Missing saved face UVs use the existing floored box layout, including mirror/swap. */
+    private static float[] boxFaceUV(BBElement element, String direction, BBUv face) {
+        if (face.uv() != null && face.uv().length >= 4) return face.uv();
+        float[] from = element.from() != null ? element.from() : new float[]{0, 0, 0};
+        float[] to = element.to() != null ? element.to() : new float[]{0, 0, 0};
+        float sx = (float) Math.floor(to[0] - from[0]);
+        float sy = (float) Math.floor(to[1] - from[1]);
+        float sz = (float) Math.floor(to[2] - from[2]);
+        String layout = direction;
+        if (element.mirrorUv()) {
+            if ("east".equals(layout)) layout = "west";
+            else if ("west".equals(layout)) layout = "east";
+        }
+        float[] uv;
+        switch (layout) {
+            case "east": uv = new float[]{0, sz, sz, sz + sy}; break;
+            case "west": uv = new float[]{sz + sx, sz, sz * 2 + sx, sz + sy}; break;
+            case "north": uv = new float[]{sz, sz, sz + sx, sz + sy}; break;
+            case "south": uv = new float[]{sz * 2 + sx, sz, sz * 2 + sx * 2, sz + sy}; break;
+            case "up": uv = new float[]{sz + sx, sz, sz, 0}; break;
+            case "down": uv = new float[]{sz + sx * 2, 0, sz + sx, sz}; break;
+            default: return new float[]{0, 0, 0, 0};
+        }
+        if (element.mirrorUv()) {
+            float start = uv[0]; uv[0] = uv[2]; uv[2] = start;
+        }
+        float[] offset = element.uvOffset();
+        if (offset != null && offset.length == 2) {
+            uv[0] += offset[0]; uv[2] += offset[0];
+            uv[1] += offset[1]; uv[3] += offset[1];
+        }
+        return uv;
     }
 
     private static ArrayNode vec3(float x, float y, float z) {
