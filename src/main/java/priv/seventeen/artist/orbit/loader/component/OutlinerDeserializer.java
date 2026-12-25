@@ -18,7 +18,10 @@ public class OutlinerDeserializer extends StdDeserializer<Outliner> {
 
     @Override
     public Outliner deserialize(JsonParser p, DeserializationContext ctxt) throws IOException {
-        JsonNode node = p.getCodec().readTree(p);
+        return parse(p.getCodec().readTree(p));
+    }
+
+    private Outliner parse(JsonNode node) {
 
         if (node.isTextual()) {
             return Outliner.redirect(UUID.fromString(node.asText()));
@@ -29,7 +32,7 @@ public class OutlinerDeserializer extends StdDeserializer<Outliner> {
         boolean isV5 = !node.has("name") && node.has("uuid");
 
         if (isV5) {
-            List<Outliner> children = deserializeChildren(p, ctxt, node);
+            List<Outliner> children = deserializeChildren(node);
             return Outliner.placeholder(uuid, children);
         }
 
@@ -42,18 +45,17 @@ public class OutlinerDeserializer extends StdDeserializer<Outliner> {
         float[] rotation = node.has("rotation") ? parseFloatArray(node.get("rotation")) : new float[]{0, 0, 0};
         boolean visible = !node.has("visibility") && !node.has("visible") || getBool(node, "visibility") || getBool(node, "visible");
 
-        List<Outliner> children = deserializeChildren(p, ctxt, node);
+        List<Outliner> children = deserializeChildren(node);
 
         return new Outliner(uuid, name, color, export, mirrorUV, nbt, origin, rotation, visible, children);
     }
 
-    private List<Outliner> deserializeChildren(JsonParser p, DeserializationContext ctxt, JsonNode node) throws IOException {
+    private List<Outliner> deserializeChildren(JsonNode node) {
         List<Outliner> children = new ArrayList<>();
         if (node.has("children")) {
             JsonNode childrenNode = node.get("children");
             for (int i = 0; i < childrenNode.size(); i++) {
-                JsonParser childParser = p.getCodec().treeAsTokens(childrenNode.get(i));
-                children.add(deserialize(childParser, ctxt));
+                children.add(parse(childrenNode.get(i)));
             }
         }
         return children;

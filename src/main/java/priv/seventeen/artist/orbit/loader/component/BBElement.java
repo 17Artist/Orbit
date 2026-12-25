@@ -99,6 +99,7 @@ public class BBElement {
         this.localPivot = localPivot;
         this.tmScale = tmScale;
         this.textureSize = textureSize;
+        if (faces != null && (isMesh() || isTextureMesh())) this.meshFaces = faces.meshFaces();
     }
 
     public UUID uniqueId() { return uniqueId; }

@@ -1,11 +1,16 @@
 package priv.seventeen.artist.orbit.converter.builder;
 
+import com.fasterxml.jackson.core.JsonGenerator;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import priv.seventeen.artist.orbit.calculator.BezierConverter;
 import priv.seventeen.artist.orbit.loader.component.*;
 
+import java.io.IOException;
+import java.io.StringWriter;
+import java.io.UncheckedIOException;
 import java.util.*;
 
 public class AnimationBuilder {
@@ -16,89 +21,85 @@ public class AnimationBuilder {
     private static final String FOV = "fov";
     private static final JsonNodeFactory F = JsonNodeFactory.instance;
 
-    private static final ThreadLocal<Boolean> isV5Format = ThreadLocal.withInitial(() -> false);
-
     private AnimationBuilder() {}
+
+    private static final ObjectMapper WRITER = new ObjectMapper();
 
     public static String convertAnimation(BBModel model) {
         if (model.animations() == null || model.animations().isEmpty()) return null;
 
-        boolean v5 = model.isV5Format();
-        isV5Format.set(v5);
-
-        try {
-            ObjectNode animations = F.objectNode();
-            for (BBAnimation animation : model.animations()) {
-                if (animation.name() != null) {
-                    animations.set(animation.name(), buildAnimation(animation));
-                }
-            }
-            ObjectNode root = F.objectNode();
-            root.put("format_version", "1.8.0");
-            root.set("animations", animations);
-            return root.toString();
-        } finally {
-            isV5Format.remove();
+        // Keep insertion order and last-write-wins for duplicate animation names.
+        Map<String, BBAnimation> named = new LinkedHashMap<>();
+        for (BBAnimation clip : model.animations()) {
+            if (clip.name() != null) named.put(clip.name(), clip);
         }
+        StringWriter buffer = new StringWriter();
+        try (JsonGenerator out = WRITER.getFactory().createGenerator(buffer)) {
+            out.writeStartObject();
+            out.writeStringField("format_version", "1.8.0");
+            out.writeObjectFieldStart("animations");
+            for (BBAnimation clip : named.values()) {
+                out.writeFieldName(clip.name());
+                writeAnimation(out, clip, model.isV5Format());
+            }
+            out.writeEndObject();
+            out.writeEndObject();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return buffer.toString();
     }
 
-    private static ObjectNode buildAnimation(BBAnimation animation) {
-        ObjectNode json = F.objectNode();
-        ObjectNode bonesJson = F.objectNode();
-        ObjectNode cameraJson = F.objectNode();
-        ObjectNode soundJson = F.objectNode();
-        ObjectNode particleJson = F.objectNode();
-        ObjectNode timelineJson = F.objectNode();
+    private static void writeAnimation(JsonGenerator out, BBAnimation animation, boolean v5) throws IOException {
+        out.writeStartObject();
+        if ("hold".equals(animation.loop())) out.writeStringField("loop", "hold_on_last_frame");
+        else out.writeBooleanField("loop", "loop".equals(animation.loop()));
+        out.writeNumberField("animation_length", animation.length());
 
-        setLoopType(json, animation.loop());
-        json.put("animation_length", animation.length());
-
+        Map<String, Map<String, List<BBKeyFrame>>> bones = new LinkedHashMap<>();
+        Map<String, Map<String, List<BBKeyFrame>>> cameras = new LinkedHashMap<>();
+        ObjectNode sound = F.objectNode(), particle = F.objectNode(), timeline = F.objectNode();
         if (animation.animators() != null) {
             for (BBAnimator animator : animation.animators().values()) {
                 if ("effect".equalsIgnoreCase(animator.type()) && animator.keyFrames() != null) {
-                    processEffectFrames(animator, soundJson, particleJson, timelineJson);
+                    processEffectFrames(animator, sound, particle, timeline);
                 } else if (animator.name() != null) {
-                    if ("camera".equals(animator.type())) {
-                        ObjectNode data = processCameraFrames(animator);
-                        if (data != null && !data.isEmpty()) cameraJson.set(animator.name(), data);
-                    } else {
-                        ObjectNode data = processAnimator(animator);
-                        if (data != null && !data.isEmpty()) bonesJson.set(animator.name(), data);
-                    }
+                    boolean camera = "camera".equals(animator.type());
+                    Map<String, List<BBKeyFrame>> channels = sortByChannel(animator);
+                    channels.remove(camera ? SCALE : FOV);
+                    channels.values().removeIf(frames -> !hasData(frames));
+                    if (!channels.isEmpty()) (camera ? cameras : bones).put(animator.name(), channels);
                 }
             }
         }
-
-        json.set("bones", bonesJson);
-        json.set("camera", cameraJson);
-        json.set("sound_effects", soundJson);
-        json.set("particle_effects", particleJson);
-        json.set("timeline", timelineJson);
-        return json;
+        writeTracks(out, "bones", bones, v5);
+        writeTracks(out, "camera", cameras, v5);
+        out.writeObjectField("sound_effects", sound);
+        out.writeObjectField("particle_effects", particle);
+        out.writeObjectField("timeline", timeline);
+        out.writeEndObject();
     }
 
-    private static void setLoopType(ObjectNode json, String loopType) {
-        if ("loop".equals(loopType)) json.put("loop", true);
-        else if ("hold".equals(loopType)) json.put("loop", "hold_on_last_frame");
-        else json.put("loop", false);
+    private static boolean hasData(List<BBKeyFrame> frames) {
+        for (BBKeyFrame f : frames) {
+            if (f.dataPoints() != null && !f.dataPoints().isEmpty()) return true;
+        }
+        return false;
     }
 
-    private static ObjectNode processAnimator(BBAnimator animator) {
-        ObjectNode bone = F.objectNode();
-        Map<String, List<BBKeyFrame>> channels = sortByChannel(animator);
-        processChannel(bone, channels.get(ROTATION), ROTATION);
-        processChannel(bone, channels.get(POSITION), POSITION);
-        processChannel(bone, channels.get(SCALE), SCALE);
-        return bone;
-    }
-
-    private static ObjectNode processCameraFrames(BBAnimator animator) {
-        ObjectNode camera = F.objectNode();
-        Map<String, List<BBKeyFrame>> channels = sortByChannel(animator);
-        processChannel(camera, channels.get(ROTATION), ROTATION);
-        processChannel(camera, channels.get(POSITION), POSITION);
-        processChannel(camera, channels.get(FOV), FOV);
-        return camera;
+    private static void writeTracks(JsonGenerator out, String field,
+                                    Map<String, Map<String, List<BBKeyFrame>>> tracks, boolean v5) throws IOException {
+        out.writeObjectFieldStart(field);
+        for (var track : tracks.entrySet()) {
+            out.writeObjectFieldStart(track.getKey());
+            for (var channel : track.getValue().entrySet()) {
+                int fix = !v5 ? 0 : ROTATION.equals(channel.getKey()) ? 1 : POSITION.equals(channel.getKey()) ? 2 : 0;
+                out.writeFieldName(channel.getKey());
+                writeChannel(out, channel.getValue(), fix);
+            }
+            out.writeEndObject();
+        }
+        out.writeEndObject();
     }
 
     private static void processEffectFrames(BBAnimator animator, ObjectNode sound, ObjectNode particle, ObjectNode timeline) {
@@ -126,7 +127,7 @@ public class AnimationBuilder {
     }
 
     private static Map<String, List<BBKeyFrame>> sortByChannel(BBAnimator animator) {
-        Map<String, List<BBKeyFrame>> map = new HashMap<>();
+        Map<String, List<BBKeyFrame>> map = new LinkedHashMap<>();
         map.put(ROTATION, new ArrayList<>());
         map.put(POSITION, new ArrayList<>());
         map.put(SCALE, new ArrayList<>());
@@ -138,42 +139,73 @@ public class AnimationBuilder {
                 if (list != null) list.add(kf);
             }
         }
-        map.values().forEach(l -> l.sort(Comparator.comparing(BBKeyFrame::time)));
+        map.values().forEach(l -> l.sort(Comparator.comparingDouble(BBKeyFrame::time)));
         return map;
     }
 
-    private static void processChannel(ObjectNode bone, List<BBKeyFrame> frames, String channel) {
-        if (frames == null || frames.isEmpty()) return;
-
-        int fixType = 0;
-        if (isV5Format.get()) {
-            if (ROTATION.equals(channel)) fixType = 1;
-            else if (POSITION.equals(channel)) fixType = 2;
-        }
-
+    private static void writeChannel(JsonGenerator out, List<BBKeyFrame> frames, int fix) throws IOException {
         if (frames.size() == 1 && Float.compare(frames.get(0).time(), 0.0f) == 0) {
-            BBKeyFrame only = frames.get(0);
-            if (only.dataPoints() != null && !only.dataPoints().isEmpty()) {
-                bone.set(channel, vec3(only.dataPoints().get(0), fixType));
-            }
+            writeVector(out, frames.get(0).dataPoints().get(0), fix);
             return;
         }
 
-        ObjectNode channelObj = F.objectNode();
+        // Samples and duplicate times may replace earlier keys. Only those channels need a tree.
         for (int i = 0; i < frames.size(); i++) {
-            BBKeyFrame cur = frames.get(i);
-            BBKeyFrame prev = i > 0 ? frames.get(i - 1) : null;
-            BBKeyFrame next = i < frames.size() - 1 ? frames.get(i + 1) : null;
-            processKeyFrame(channelObj, cur, prev, next, fixType);
+            BBKeyFrame f = frames.get(i);
+            if ("bezier".equals(f.interpolation()) || (i > 0 && Float.compare(f.time(), frames.get(i - 1).time()) == 0)) {
+                ObjectNode tree = F.objectNode();
+                for (int j = 0; j < frames.size(); j++) {
+                    processKeyFrame(tree, frames.get(j), j == 0 ? null : frames.get(j - 1),
+                            j + 1 < frames.size() ? frames.get(j + 1) : null, fix);
+                }
+                out.writeTree(tree);
+                return;
+            }
         }
-        if (!channelObj.isEmpty()) bone.set(channel, channelObj);
+
+        out.writeStartObject();
+        DataPoint held = null;
+        for (BBKeyFrame frame : frames) {
+            List<DataPoint> points = frame.dataPoints();
+            if (points == null || points.isEmpty()) {
+                held = null;
+                continue;
+            }
+            out.writeFieldName(Float.toString(frame.time()));
+            boolean smooth = "catmullrom".equals(frame.interpolation());
+            boolean split = !smooth && points.size() > 1;
+            DataPoint pre = split ? points.get(0) : held;
+            if (smooth || pre != null) {
+                out.writeStartObject();
+                if (pre != null) {
+                    out.writeFieldName("pre");
+                    writeVector(out, pre, fix);
+                }
+                out.writeFieldName("post");
+                writeVector(out, points.get(split ? 1 : 0), fix);
+                if (smooth) out.writeStringField("lerp_mode", "catmullrom");
+                out.writeEndObject();
+            } else {
+                writeVector(out, points.get(0), fix);
+            }
+            held = "step".equals(frame.interpolation()) ? points.get(points.size() - 1) : null;
+        }
+        out.writeEndObject();
+    }
+
+    private static void writeVector(JsonGenerator out, DataPoint point, int fix) throws IOException {
+        out.writeStartArray();
+        out.writeString(fix == 0 ? point.xAsString() : negate(point.xAsString()));
+        out.writeString(fix == 1 ? negate(point.yAsString()) : point.yAsString());
+        out.writeString(point.zAsString());
+        out.writeEndArray();
     }
 
     private static void processKeyFrame(ObjectNode target, BBKeyFrame cur, BBKeyFrame prev, BBKeyFrame next, int fix) {
         String interp = cur.interpolation();
         if (interp == null) interp = "linear";
         switch (interp) {
-            case "step": handleStep(target, cur, prev, fix); break;
+            case "step": handleLinear(target, cur, prev, fix); break;
             case "catmullrom": handleCatmullrom(target, cur, prev, fix); break;
             case "bezier": handleBezier(target, cur, prev, next, fix); break;
             default: handleLinear(target, cur, prev, fix); break;
@@ -197,30 +229,6 @@ public class AnimationBuilder {
                 target.set(key, vec3(dp.get(0), fix));
             }
         } else if (dp.size() >= 2) {
-            ObjectNode kf = F.objectNode();
-            kf.set("pre", vec3(dp.get(0), fix));
-            kf.set("post", vec3(dp.get(1), fix));
-            target.set(key, kf);
-        }
-    }
-
-    private static void handleStep(ObjectNode target, BBKeyFrame frame, BBKeyFrame prev, int fix) {
-        String key = String.valueOf(frame.time());
-        List<DataPoint> dp = frame.dataPoints();
-        if (dp == null || dp.isEmpty()) return;
-
-        boolean prevStep = prev != null && "step".equals(prev.interpolation()) && prev.dataPoints() != null && !prev.dataPoints().isEmpty();
-
-        if (dp.size() == 1) {
-            if (prevStep) {
-                ObjectNode kf = F.objectNode();
-                kf.set("pre", vec3(prev.dataPoints().get(prev.dataPoints().size() - 1), fix));
-                kf.set("post", vec3(dp.get(0), fix));
-                target.set(key, kf);
-            } else {
-                target.set(key, vec3(dp.get(0), fix));
-            }
-        } else {
             ObjectNode kf = F.objectNode();
             kf.set("pre", vec3(dp.get(0), fix));
             kf.set("post", vec3(dp.get(1), fix));

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
+import java.nio.ByteBuffer;
 import java.util.Base64;
 import javax.imageio.ImageIO;
 
@@ -101,18 +102,31 @@ public class BBTexture {
         return image;
     }
 
+    // Animation metadata needs the actual dimensions, not a second full RGBA raster.
+    // The first 32 base64 characters cover the signature, IHDR length/type and both sizes.
     public boolean isAnimated() {
-        BufferedImage img = image();
-        if (img == null) return false;
-        return img.getWidth() < img.getHeight() && img.getHeight() % img.getWidth() == 0;
+        return frameCount() > 1;
     }
 
     public int frameCount() {
-        BufferedImage img = image();
-        if (img == null || img.getWidth() == 0) return 1;
-        if (img.getWidth() < img.getHeight() && img.getHeight() % img.getWidth() == 0) {
-            return img.getHeight() / img.getWidth();
+        if (source == null) return 1;
+        int start = source.indexOf(',') + 1;
+        if (start > 0 && source.length() - start >= 32) {
+            try {
+                ByteBuffer header = ByteBuffer.wrap(Base64.getDecoder().decode(source.substring(start, start + 32)));
+                if (header.remaining() == 24 && header.getLong() == 0x89504E470D0A1A0AL
+                        && header.getInt() == 13 && header.getInt() == 0x49484452) {
+                    return frames(header.getInt(), header.getInt());
+                }
+            } catch (IllegalArgumentException ignored) {
+                return 1;
+            }
         }
-        return 1;
+        BufferedImage img = image();
+        return img == null ? 1 : frames(img.getWidth(), img.getHeight());
+    }
+
+    private static int frames(int width, int height) {
+        return width > 0 && height > width && height % width == 0 ? height / width : 1;
     }
 }

@@ -6,7 +6,7 @@ plugins {
 group = 'priv.seventeen.artist.orbit'
 // GitHub Actions passes the release tag as -Pversion. Keep a local default for
 // ordinary developer builds, but never overwrite the tag-derived version.
-version = providers.gradleProperty('version').getOrElse('2.0.1')
+version = providers.gradleProperty('version').getOrElse('2.0.3')
 
 java {
     sourceCompatibility = JavaVersion.VERSION_11

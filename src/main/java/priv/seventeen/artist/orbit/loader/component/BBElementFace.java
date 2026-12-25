@@ -2,6 +2,12 @@ package priv.seventeen.artist.orbit.loader.component;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 
+import com.fasterxml.jackson.annotation.JsonAnySetter;
+import com.fasterxml.jackson.databind.JsonNode;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -33,6 +39,46 @@ public class BBElementFace {
         this.west = west;
         this.up = up;
         this.down = down;
+    }
+
+    // Mesh faces have arbitrary keys. Bind those here instead of retaining the whole
+    // document as a second JsonNode tree just to revisit elements[].faces.
+    private Map<String, BBMeshFace> meshFaces;
+
+    @JsonAnySetter
+    public void readMeshFace(String name, JsonNode faceNode) {
+        if (faceNode == null || !faceNode.isObject()) return;
+        List<String> vertices = new ArrayList<>();
+        JsonNode verticesNode = faceNode.get("vertices");
+        if (verticesNode != null && verticesNode.isArray()) {
+            for (JsonNode v : verticesNode) {
+                vertices.add(v.asText());
+            }
+        }
+
+        Map<String, float[]> uv = new LinkedHashMap<>();
+        JsonNode uvNode = faceNode.get("uv");
+        if (uvNode != null && uvNode.isObject()) {
+            Iterator<Map.Entry<String, JsonNode>> uvFields = uvNode.fields();
+            while (uvFields.hasNext()) {
+                Map.Entry<String, JsonNode> uvEntry = uvFields.next();
+                JsonNode uvArray = uvEntry.getValue();
+                if (uvArray.isArray() && uvArray.size() >= 2) {
+                    uv.put(uvEntry.getKey(), new float[]{
+                            (float) uvArray.get(0).asDouble(),
+                            (float) uvArray.get(1).asDouble()
+                    });
+                }
+            }
+        }
+
+        int texture = faceNode.has("texture") ? faceNode.get("texture").asInt(-1) : -1;
+        if (meshFaces == null) meshFaces = new LinkedHashMap<>();
+        meshFaces.put(name, new BBMeshFace(vertices, uv, texture));
+    }
+
+    Map<String, BBMeshFace> meshFaces() {
+        return meshFaces == null ? new LinkedHashMap<>() : meshFaces;
     }
 
     public BBUv north() { return north; }

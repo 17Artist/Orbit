@@ -1,7 +1,6 @@
 package priv.seventeen.artist.orbit.loader;
 
 import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import priv.seventeen.artist.orbit.loader.component.*;
 
@@ -19,69 +18,15 @@ public class BBModelReader {
     }
 
     public BBModel read(InputStream inputStream) throws IOException {
-        JsonNode rootNode = mapper.readTree(inputStream);
-        BBModel model = mapper.treeToValue(rootNode, BBModel.class);
-        postProcessMeshFaces(rootNode, model);
+        BBModel model = mapper.readValue(inputStream, BBModel.class);
         postProcessV5Groups(model);
         return model;
     }
 
     public BBModel read(String json) throws IOException {
-        JsonNode rootNode = mapper.readTree(json);
-        BBModel model = mapper.treeToValue(rootNode, BBModel.class);
-        postProcessMeshFaces(rootNode, model);
+        BBModel model = mapper.readValue(json, BBModel.class);
         postProcessV5Groups(model);
         return model;
-    }
-
-    private void postProcessMeshFaces(JsonNode rootNode, BBModel model) {
-        if (model.elements() == null) return;
-        JsonNode elementsNode = rootNode.get("elements");
-        if (elementsNode == null || !elementsNode.isArray()) return;
-
-        for (int i = 0; i < elementsNode.size() && i < model.elements().size(); i++) {
-            BBElement element = model.elements().get(i);
-            if (!element.isMesh() && !element.isTextureMesh()) continue;
-
-            JsonNode elementNode = elementsNode.get(i);
-            JsonNode facesNode = elementNode.get("faces");
-            if (facesNode == null || !facesNode.isObject()) continue;
-
-            Map<String, BBMeshFace> meshFaces = new LinkedHashMap<>();
-            Iterator<Map.Entry<String, JsonNode>> fields = facesNode.fields();
-            while (fields.hasNext()) {
-                Map.Entry<String, JsonNode> entry = fields.next();
-                JsonNode faceNode = entry.getValue();
-
-                List<String> vertices = new ArrayList<>();
-                JsonNode verticesNode = faceNode.get("vertices");
-                if (verticesNode != null && verticesNode.isArray()) {
-                    for (JsonNode v : verticesNode) {
-                        vertices.add(v.asText());
-                    }
-                }
-
-                Map<String, float[]> uv = new LinkedHashMap<>();
-                JsonNode uvNode = faceNode.get("uv");
-                if (uvNode != null && uvNode.isObject()) {
-                    Iterator<Map.Entry<String, JsonNode>> uvFields = uvNode.fields();
-                    while (uvFields.hasNext()) {
-                        Map.Entry<String, JsonNode> uvEntry = uvFields.next();
-                        JsonNode uvArray = uvEntry.getValue();
-                        if (uvArray.isArray() && uvArray.size() >= 2) {
-                            uv.put(uvEntry.getKey(), new float[]{
-                                    (float) uvArray.get(0).asDouble(),
-                                    (float) uvArray.get(1).asDouble()
-                            });
-                        }
-                    }
-                }
-
-                int texture = faceNode.has("texture") ? faceNode.get("texture").asInt(-1) : -1;
-                meshFaces.put(entry.getKey(), new BBMeshFace(vertices, uv, texture));
-            }
-            element.setMeshFaces(meshFaces);
-        }
     }
 
     private void postProcessV5Groups(BBModel model) {
